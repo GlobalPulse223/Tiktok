@@ -1,0 +1,6 @@
+{
+  "name": "Grand Derby Live",
+  "description": "Realistic 10-country TikTok LIVE horse racing game with unique country gifts, equal boosts, live gift notifications, and a real-time Top 3 gifters leaderboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
