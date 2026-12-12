@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { RefreshCw, ShieldCheck, Wifi, WifiOff, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, RefreshCw, ShieldCheck, Wifi, WifiOff, X } from 'lucide-react';
 import { COUNTRIES } from '../data/countries';
 import { TikTokConnectionStatus } from '../types/race';
 
@@ -29,8 +29,25 @@ export const TikTokBridgeModal: React.FC<TikTokBridgeModalProps> = ({
   const [usernameInput, setUsernameInput] = useState(broadcaster);
   const [roomIdInput, setRoomIdInput] = useState('');
   const [wsUrlInput, setWsUrlInput] = useState(wsUrl);
+  const [wsInputError, setWsInputError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setWsUrlInput(wsUrl);
+  }, [wsUrl]);
 
   if (!isOpen) return null;
+
+  const isStaticHostWarning = !wsConnected;
+  const typedTikTokInWs = wsUrlInput.toLowerCase().includes('tiktok.com');
+
+  const handleApplyWsUrl = () => {
+    if (typedTikTokInWs) {
+      setWsInputError('Do not paste a TikTok link here! Paste a TikTok LIVE link in the Room ID / Share Link box above.');
+      return;
+    }
+    setWsInputError(null);
+    onUpdateWsUrl(wsUrlInput.trim());
+  };
 
   const statusBadge =
     tiktokStatus === 'Connected'
@@ -91,6 +108,21 @@ export const TikTokBridgeModal: React.FC<TikTokBridgeModalProps> = ({
           </span>
         </div>
 
+        {/* Helpful diagnostic when backend WebSocket isn't reachable (e.g., static Netlify hosting) */}
+        {isStaticHostWarning && (
+          <div className="mt-3 rounded-lg border border-amber-400/50 bg-amber-500/10 px-3 py-2.5 flex items-start gap-2 text-xs text-amber-100">
+            <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-semibold text-amber-200">
+                No Node.js WebSocket Backend Detected (WS Wait)
+              </p>
+              <p className="text-[11px] text-amber-100/90 leading-relaxed">
+                Static hosts like Netlify cannot connect to TikTok LIVE. Open this app on a Node.js host (<strong>Render.com</strong> using <code>render.yaml</code> or your Cloud Run URL), or enter your Render WebSocket URL (<code>wss://...onrender.com/ws</code>) below.
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* Public username notice */}
         <div className="mt-3 rounded-lg border border-emerald-900/60 bg-[#08160f] px-3 py-2 flex items-start gap-2 text-xs text-slate-300">
           <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
@@ -136,43 +168,62 @@ export const TikTokBridgeModal: React.FC<TikTokBridgeModalProps> = ({
               htmlFor="room-id-input"
               className="block text-xs font-medium text-slate-300 mb-1.5"
             >
-              Optional Direct Room ID (if cloud lookup is blocked)
+              Optional Room ID or TikTok LIVE Share Link
             </label>
             <input
               id="room-id-input"
               type="text"
-              inputMode="numeric"
               value={roomIdInput}
               onChange={(e) => setRoomIdInput(e.target.value)}
-              placeholder="e.g. 7451234567890123456"
+              placeholder="7451234567890123456 or https://vm.tiktok.com/..."
               className="w-full min-h-[44px] rounded-lg border border-emerald-800 bg-[#07130d] px-3 text-xs text-white font-mono focus:outline-none focus:border-amber-400"
             />
           </div>
 
           <div>
-            <label
-              htmlFor="ws-url-input"
-              className="block text-xs font-medium text-slate-300 mb-1.5"
-            >
-              Backend WebSocket Endpoint
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label
+                htmlFor="ws-url-input"
+                className="block text-xs font-medium text-slate-300"
+              >
+                Node.js Backend WebSocket URL (not TikTok link)
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setWsInputError(null);
+                  onUpdateWsUrl('');
+                }}
+                className="text-[11px] text-amber-300 hover:underline cursor-pointer"
+              >
+                Reset Default
+              </button>
+            </div>
             <div className="flex items-center gap-2">
               <input
                 id="ws-url-input"
                 type="text"
                 value={wsUrlInput}
-                onChange={(e) => setWsUrlInput(e.target.value)}
-                placeholder="wss://your-backend.example.com/ws"
+                onChange={(e) => {
+                  setWsUrlInput(e.target.value);
+                  setWsInputError(null);
+                }}
+                placeholder="wss://your-backend.onrender.com/ws"
                 className="flex-1 min-h-[44px] rounded-lg border border-emerald-800 bg-[#07130d] px-3 text-xs text-white font-mono focus:outline-none focus:border-amber-400"
               />
               <button
                 type="button"
-                onClick={() => onUpdateWsUrl(wsUrlInput.trim())}
+                onClick={handleApplyWsUrl}
                 className="min-h-[44px] px-3.5 rounded-lg border border-emerald-700 bg-[#0e261a] hover:bg-[#143525] text-slate-100 font-semibold text-xs whitespace-nowrap cursor-pointer"
               >
                 Apply URL
               </button>
             </div>
+            {(wsInputError || typedTikTokInWs) && (
+              <p className="mt-1.5 text-[11px] text-red-300">
+                {wsInputError || 'Do not put a TikTok link here — paste TikTok LIVE links in the Room ID / Share Link field above.'}
+              </p>
+            )}
           </div>
         </div>
 

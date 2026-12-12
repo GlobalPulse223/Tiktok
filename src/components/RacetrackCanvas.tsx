@@ -15,6 +15,67 @@ interface RacetrackCanvasProps {
   onLaneTap?: (countryId: number) => void;
 }
 
+interface TrackGeometry {
+  width: number;
+  height: number;
+  dpr: number;
+  isCompact: boolean;
+  topHeaderH: number;
+  bottomRailH: number;
+  trackAreaH: number;
+  laneH: number;
+  horseScale: number;
+  leftGutterW: number;
+  rightGutterW: number;
+  checkerSize: number;
+  trackStartX: number;
+  gateX: number;
+  finishLineX: number;
+  horseFinishX: number;
+  raceSpanW: number;
+  horseSpanW: number;
+}
+
+function computeGeometry(width: number, height: number, dpr: number): TrackGeometry {
+  const isCompact = width < 520;
+  const topHeaderH = isCompact ? 24 : 28;
+  const bottomRailH = 12;
+  const trackAreaH = height - topHeaderH - bottomRailH;
+  const laneH = trackAreaH / COUNTRIES.length;
+  const horseScale = Math.max(0.68, Math.min(1.08, laneH / 36));
+
+  const leftGutterW = isCompact ? 86 : 142;
+  const rightGutterW = isCompact ? 54 : 84;
+  const checkerSize = Math.max(4, Math.min(7, laneH * 0.28));
+  const trackStartX = leftGutterW + Math.ceil(21 * horseScale) + 2;
+  const gateX = trackStartX + Math.round(11 * horseScale);
+  const finishLineX = width - rightGutterW - checkerSize * 2 - 4;
+  const horseFinishX = finishLineX - Math.round(8 * horseScale);
+  const raceSpanW = Math.max(70, finishLineX - gateX);
+  const horseSpanW = Math.max(70, horseFinishX - trackStartX);
+
+  return {
+    width,
+    height,
+    dpr,
+    isCompact,
+    topHeaderH,
+    bottomRailH,
+    trackAreaH,
+    laneH,
+    horseScale,
+    leftGutterW,
+    rightGutterW,
+    checkerSize,
+    trackStartX,
+    gateX,
+    finishLineX,
+    horseFinishX,
+    raceSpanW,
+    horseSpanW,
+  };
+}
+
 export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
   horsesRef,
   phase,
@@ -27,6 +88,8 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
   onLaneTap,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgDirtyRef = useRef<boolean>(true);
   const particlesRef = useRef<TurfParticle[]>([]);
   const lastBoostSeenRef = useRef<Record<number, number>>({});
   const giftImagesRef = useRef<Map<number, HTMLImageElement>>(new Map());
@@ -37,6 +100,7 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
   const winnerCountryIdRef = useRef(winnerCountryId);
   const autoNextRef = useRef(autoNextCountdown);
   const screenShareRef = useRef(screenShareMode);
+  const forceRedrawRef = useRef(true);
 
   phaseRef.current = phase;
   countdownRef.current = countdownValue;
@@ -45,12 +109,17 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
   winnerCountryIdRef.current = winnerCountryId;
   autoNextRef.current = autoNextCountdown;
   screenShareRef.current = screenShareMode;
+  forceRedrawRef.current = true;
 
   useEffect(() => {
     const cache = giftImagesRef.current;
     COUNTRIES.forEach((c) => {
       if (!cache.has(c.giftId)) {
         const img = new Image();
+        img.onload = () => {
+          bgDirtyRef.current = true;
+          forceRedrawRef.current = true;
+        };
         img.src = c.giftImageUrl;
         cache.set(c.giftId, img);
       }
@@ -60,82 +129,58 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
-    let animationFrameId = 0;
-    let lastTime = performance.now();
+    if (!bgCanvasRef.current) {
+      bgCanvasRef.current = document.createElement('canvas');
+    }
+    const bgCanvas = bgCanvasRef.current;
+    const bgCtx = bgCanvas.getContext('2d', { alpha: false });
 
-    const resize = () => {
-      const parent = canvas.parentElement;
-      if (!parent) return;
-      const rect = parent.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-      canvas.width = Math.max(300, Math.floor(rect.width * dpr));
-      canvas.height = Math.max(440, Math.floor(rect.height * dpr));
+    let animationFrameId = 0;
+    let lastRenderTime = 0;
+    let currentDpr = 1;
+
+    const getOptimalDpr = (cssWidth: number) => {
+      const raw = window.devicePixelRatio || 1;
+      // Cap DPR at 1.5 on narrow/mobile screens to keep iOS TikTok ReplayKit RAM low
+      return cssWidth < 520 ? Math.min(raw, 1.5) : Math.min(raw, 2);
     };
 
-    resize();
-    const observer = new ResizeObserver(resize);
-    if (canvas.parentElement) {
-      observer.observe(canvas.parentElement);
-    }
+    const drawStaticBackground = (g: TrackGeometry) => {
+      if (!bgCtx) return;
+      bgCanvas.width = Math.max(1, Math.floor(g.width * g.dpr));
+      bgCanvas.height = Math.max(1, Math.floor(g.height * g.dpr));
 
-    const render = (now: number) => {
-      const dt = Math.min(0.05, (now - lastTime) / 1000);
-      lastTime = now;
+      bgCtx.save();
+      bgCtx.scale(g.dpr, g.dpr);
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-      const width = canvas.width / dpr;
-      const height = canvas.height / dpr;
+      // Stadium rail strips
+      bgCtx.fillStyle = '#0b1c13';
+      bgCtx.fillRect(0, 0, g.width, g.topHeaderH);
+      bgCtx.fillRect(0, g.height - g.bottomRailH, g.width, g.bottomRailH);
 
-      ctx.save();
-      ctx.scale(dpr, dpr);
-
-      const isCompact = width < 520;
-      const topHeaderH = isCompact ? 24 : 28;
-      const bottomRailH = 12;
-      const trackAreaH = height - topHeaderH - bottomRailH;
-      const laneH = trackAreaH / COUNTRIES.length;
-      const horseScale = Math.max(0.68, Math.min(1.08, laneH / 36));
-
-      const leftGutterW = isCompact ? 86 : 142;
-      const rightGutterW = isCompact ? 54 : 84;
-      const checkerSize = Math.max(4, Math.min(7, laneH * 0.28));
-      const trackStartX = leftGutterW + Math.ceil(21 * horseScale) + 2;
-      const gateX = trackStartX + Math.round(11 * horseScale);
-      const finishLineX = width - rightGutterW - checkerSize * 2 - 4;
-      const horseFinishX = finishLineX - Math.round(8 * horseScale);
-      const raceSpanW = Math.max(70, finishLineX - gateX);
-      const horseSpanW = Math.max(70, horseFinishX - trackStartX);
-
-      // 1. Background stadium rail strip
-      ctx.fillStyle = '#0b1c13';
-      ctx.fillRect(0, 0, width, topHeaderH);
-      ctx.fillStyle = '#0b1c13';
-      ctx.fillRect(0, height - bottomRailH, width, bottomRailH);
-
-      // 2. Mowed turf vertical stripes across the racing surface
-      const stripeCount = isCompact ? 12 : 20;
-      const stripeW = (width - leftGutterW - rightGutterW) / stripeCount;
+      // Mowed turf vertical stripes
+      const stripeCount = g.isCompact ? 12 : 20;
+      const stripeW = (g.width - g.leftGutterW - g.rightGutterW) / stripeCount;
       for (let i = 0; i < stripeCount; i++) {
-        ctx.fillStyle = i % 2 === 0 ? '#124626' : '#16522d';
-        ctx.fillRect(leftGutterW + i * stripeW, topHeaderH, stripeW + 0.5, trackAreaH);
+        bgCtx.fillStyle = i % 2 === 0 ? '#124626' : '#16522d';
+        bgCtx.fillRect(g.leftGutterW + i * stripeW, g.topHeaderH, stripeW + 0.5, g.trackAreaH);
       }
 
       // Left paddock gutter & right finish gutter
-      ctx.fillStyle = '#0d2318';
-      ctx.fillRect(0, topHeaderH, leftGutterW, trackAreaH);
-      ctx.fillStyle = '#0d2318';
-      ctx.fillRect(width - rightGutterW, topHeaderH, rightGutterW, trackAreaH);
+      bgCtx.fillStyle = '#0d2318';
+      bgCtx.fillRect(0, g.topHeaderH, g.leftGutterW, g.trackAreaH);
+      bgCtx.fillRect(g.width - g.rightGutterW, g.topHeaderH, g.rightGutterW, g.trackAreaH);
 
       // Top header labels: PTS, GATE, 25%, 50%, 75%, FINISH, GIFT
-      ctx.font = `700 ${isCompact ? 9 : 10}px "JetBrains Mono", monospace`;
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'center';
+      bgCtx.font = `700 ${g.isCompact ? 9 : 10}px "JetBrains Mono", monospace`;
+      bgCtx.textBaseline = 'middle';
+      bgCtx.textAlign = 'center';
 
-      ctx.fillStyle = '#fbbf24';
-      ctx.fillText('PTS', isCompact ? 71 : 124, topHeaderH / 2);
+      bgCtx.fillStyle = '#fbbf24';
+      bgCtx.fillText('PTS', g.isCompact ? 71 : 124, g.topHeaderH / 2);
 
       const markers = [
         { pct: 0, label: 'GATE' },
@@ -146,85 +191,175 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
       ];
 
       markers.forEach((m) => {
-        const mx = m.pct === 1 ? finishLineX + checkerSize : gateX + raceSpanW * m.pct;
+        const mx = m.pct === 1 ? g.finishLineX + g.checkerSize : g.gateX + g.raceSpanW * m.pct;
         if (m.pct > 0 && m.pct < 1) {
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
-          ctx.lineWidth = 1;
-          ctx.setLineDash([3, 4]);
-          ctx.beginPath();
-          ctx.moveTo(mx, topHeaderH);
-          ctx.lineTo(mx, topHeaderH + trackAreaH);
-          ctx.stroke();
-          ctx.setLineDash([]);
+          bgCtx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+          bgCtx.lineWidth = 1;
+          bgCtx.setLineDash([3, 4]);
+          bgCtx.beginPath();
+          bgCtx.moveTo(mx, g.topHeaderH);
+          bgCtx.lineTo(mx, g.topHeaderH + g.trackAreaH);
+          bgCtx.stroke();
+          bgCtx.setLineDash([]);
         }
-        ctx.fillStyle = m.pct === 1 ? '#fbbf24' : '#94a3b8';
-        ctx.fillText(m.label, mx, topHeaderH / 2);
+        bgCtx.fillStyle = m.pct === 1 ? '#fbbf24' : '#94a3b8';
+        bgCtx.fillText(m.label, mx, g.topHeaderH / 2);
       });
 
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillText('GIFT', width - rightGutterW / 2, topHeaderH / 2);
+      bgCtx.fillStyle = '#94a3b8';
+      bgCtx.fillText('GIFT', g.width - g.rightGutterW / 2, g.topHeaderH / 2);
 
-      // Top & bottom white racetrack rails
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillRect(leftGutterW, topHeaderH - 2, width - leftGutterW - rightGutterW, 2.5);
-      ctx.fillRect(leftGutterW, height - bottomRailH, width - leftGutterW - rightGutterW, 2.5);
+      // White racetrack rails & posts
+      bgCtx.fillStyle = '#e2e8f0';
+      bgCtx.fillRect(g.leftGutterW, g.topHeaderH - 2, g.width - g.leftGutterW - g.rightGutterW, 2.5);
+      bgCtx.fillRect(g.leftGutterW, g.height - g.bottomRailH, g.width - g.leftGutterW - g.rightGutterW, 2.5);
 
-      // Rail posts
-      ctx.fillStyle = '#cbd5e1';
-      for (let x = leftGutterW + 8; x < width - rightGutterW; x += 36) {
-        ctx.fillRect(x, topHeaderH - 5, 2, 5);
-        ctx.fillRect(x, height - bottomRailH, 2, 5);
+      bgCtx.fillStyle = '#cbd5e1';
+      for (let x = g.leftGutterW + 8; x < g.width - g.rightGutterW; x += 36) {
+        bgCtx.fillRect(x, g.topHeaderH - 5, 2, 5);
+        bgCtx.fillRect(x, g.height - g.bottomRailH, 2, 5);
       }
 
-      // Starting gate vertical bar (right at horses' noses)
+      // Checkered Finish Line
+      const numCheckers = Math.ceil(g.trackAreaH / g.checkerSize);
+      for (let r = 0; r < numCheckers; r++) {
+        for (let c = 0; c < 2; c++) {
+          bgCtx.fillStyle = (r + c) % 2 === 0 ? '#f8fafc' : '#0f172a';
+          bgCtx.fillRect(
+            g.finishLineX + c * g.checkerSize,
+            g.topHeaderH + r * g.checkerSize,
+            g.checkerSize,
+            Math.min(g.checkerSize, g.topHeaderH + g.trackAreaH - (g.topHeaderH + r * g.checkerSize))
+          );
+        }
+      }
+
+      // Gold finish post
+      bgCtx.fillStyle = '#f59e0b';
+      bgCtx.beginPath();
+      bgCtx.arc(g.finishLineX + g.checkerSize, g.topHeaderH - 2, 4, 0, Math.PI * 2);
+      bgCtx.fill();
+
+      // Static per-lane dividers, flags, country codes & gift icons
+      for (let i = 0; i < COUNTRIES.length; i++) {
+        const country = COUNTRIES[i];
+        const laneTop = g.topHeaderH + i * g.laneH;
+        const laneMidY = laneTop + g.laneH / 2;
+
+        bgCtx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+        bgCtx.lineWidth = 1;
+        bgCtx.beginPath();
+        bgCtx.moveTo(0, laneTop + g.laneH);
+        bgCtx.lineTo(g.width, laneTop + g.laneH);
+        bgCtx.stroke();
+
+        // Vector flag
+        const flagW = g.isCompact ? 17 : 22;
+        const flagH = Math.min(g.laneH - 8, g.isCompact ? 12 : 15);
+        drawCountryFlag(
+          bgCtx,
+          country,
+          g.isCompact ? 14 : 21,
+          laneMidY - flagH / 2,
+          flagW,
+          flagH
+        );
+
+        // Country Code & Desktop Horse Name
+        bgCtx.textAlign = 'left';
+        bgCtx.textBaseline = 'middle';
+        bgCtx.fillStyle = '#f1f5f9';
+        bgCtx.font = `700 ${g.isCompact ? 10 : 11}px "Barlow Condensed", sans-serif`;
+        bgCtx.fillText(country.code, g.isCompact ? 34 : 47, laneMidY + (g.isCompact ? 0.5 : 0));
+
+        if (!g.isCompact) {
+          bgCtx.fillStyle = '#94a3b8';
+          bgCtx.font = `500 9px "Plus Jakarta Sans", sans-serif`;
+          bgCtx.fillText(country.horseName.split(' ')[0], 71, laneMidY);
+        }
+
+        // Gift icon on right gutter
+        const rightX = g.width - g.rightGutterW + 6;
+        const iconSize = g.isCompact ? 14 : 18;
+        const giftImg = giftImagesRef.current.get(country.giftId);
+        if (giftImg && giftImg.complete && giftImg.naturalWidth > 0) {
+          bgCtx.drawImage(giftImg, rightX, laneMidY - iconSize / 2, iconSize, iconSize);
+        }
+      }
+
+      bgCtx.restore();
+      bgDirtyRef.current = false;
+    };
+
+    const resize = () => {
+      const parent = canvas.parentElement;
+      if (!parent) return;
+      const rect = parent.getBoundingClientRect();
+      currentDpr = getOptimalDpr(rect.width);
+      canvas.width = Math.max(300, Math.floor(rect.width * currentDpr));
+      canvas.height = Math.max(400, Math.floor(rect.height * currentDpr));
+      bgDirtyRef.current = true;
+      forceRedrawRef.current = true;
+    };
+
+    resize();
+    const observer = new ResizeObserver(resize);
+    if (canvas.parentElement) {
+      observer.observe(canvas.parentElement);
+    }
+
+    const render = (now: number) => {
+      animationFrameId = requestAnimationFrame(render);
+
+      const width = canvas.width / currentDpr;
+      const height = canvas.height / currentDpr;
+      const isCompact = width < 520;
+      const isIdle =
+        phaseRef.current === 'PRE_RACE' && particlesRef.current.length === 0;
+
+      // Throttle frame rate: ~5fps when idle at starting gate, ~30fps on mobile to protect iOS ReplayKit memory
+      const minIntervalMs = isIdle ? 180 : isCompact ? 32 : 16;
+      if (!forceRedrawRef.current && now - lastRenderTime < minIntervalMs) {
+        return;
+      }
+      forceRedrawRef.current = false;
+
+      const dt = lastRenderTime ? Math.min(0.05, (now - lastRenderTime) / 1000) : 0.016;
+      lastRenderTime = now;
+
+      const g = computeGeometry(width, height, currentDpr);
+      if (bgDirtyRef.current) {
+        drawStaticBackground(g);
+      }
+
+      ctx.save();
+      ctx.scale(currentDpr, currentDpr);
+
+      // Blit cached static track layer in 1 draw call
+      if (bgCanvas.width > 0 && bgCanvas.height > 0) {
+        ctx.drawImage(bgCanvas, 0, 0, width, height);
+      }
+
+      // Starting gate vertical bar
       ctx.strokeStyle =
         phaseRef.current === 'PRE_RACE' || phaseRef.current === 'COUNTDOWN'
           ? 'rgba(248, 250, 252, 0.65)'
           : 'rgba(248, 250, 252, 0.2)';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(gateX, topHeaderH);
-      ctx.lineTo(gateX, topHeaderH + trackAreaH);
+      ctx.moveTo(g.gateX, g.topHeaderH);
+      ctx.lineTo(g.gateX, g.topHeaderH + g.trackAreaH);
       ctx.stroke();
-
-      // Checkered Finish Line
-      const numCheckers = Math.ceil(trackAreaH / checkerSize);
-      for (let r = 0; r < numCheckers; r++) {
-        for (let c = 0; c < 2; c++) {
-          ctx.fillStyle = (r + c) % 2 === 0 ? '#f8fafc' : '#0f172a';
-          ctx.fillRect(
-            finishLineX + c * checkerSize,
-            topHeaderH + r * checkerSize,
-            checkerSize,
-            Math.min(checkerSize, topHeaderH + trackAreaH - (topHeaderH + r * checkerSize))
-          );
-        }
-      }
-
-      // Gold finish post
-      ctx.fillStyle = '#f59e0b';
-      ctx.beginPath();
-      ctx.arc(finishLineX + checkerSize, topHeaderH - 2, 4, 0, Math.PI * 2);
-      ctx.fill();
 
       const horses = horsesRef.current;
       const winsMap = countryWinsRef.current;
 
-      // 3. Draw 10 lanes + win points + horses
       for (let i = 0; i < COUNTRIES.length; i++) {
         const country = COUNTRIES[i];
         const horse = horses[i];
         const wins = winsMap[country.id] || 0;
-        const laneTop = topHeaderH + i * laneH;
-        const laneMidY = laneTop + laneH / 2;
-
-        // Subtle lane divider
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(0, laneTop + laneH);
-        ctx.lineTo(width, laneTop + laneH);
-        ctx.stroke();
+        const laneTop = g.topHeaderH + i * g.laneH;
+        const laneMidY = laneTop + g.laneH / 2;
 
         // Highlight recently boosted lane
         const timeSinceBoost = horse ? now - horse.lastBoostAt : 99999;
@@ -232,72 +367,38 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
         if (isBoosting) {
           const alpha = Math.max(0, 1 - timeSinceBoost / 750) * 0.22;
           ctx.fillStyle = `rgba(251, 191, 36, ${alpha})`;
-          ctx.fillRect(leftGutterW, laneTop, width - leftGutterW - rightGutterW, laneH);
+          ctx.fillRect(g.leftGutterW, laneTop, width - g.leftGutterW - g.rightGutterW, g.laneH);
         }
 
         // Spawn turf particles on fresh gift boost
         if (horse && horse.lastBoostAt > (lastBoostSeenRef.current[country.id] || 0)) {
           lastBoostSeenRef.current[country.id] = horse.lastBoostAt;
-          const hx = trackStartX + (horse.visualProgress / 100) * horseSpanW;
-          for (let p = 0; p < 7; p++) {
+          const hx = g.trackStartX + (horse.visualProgress / 100) * g.horseSpanW;
+          for (let p = 0; p < 5; p++) {
             particlesRef.current.push({
               x: hx - 8 + Math.random() * 6,
               y: laneMidY + 4 + (Math.random() - 0.5) * 4,
               vx: -25 - Math.random() * 45,
               vy: (Math.random() - 0.7) * 24,
-              life: 0.45 + Math.random() * 0.25,
-              maxLife: 0.65,
-              size: 1.5 + Math.random() * 1.8,
+              life: 0.4 + Math.random() * 0.2,
+              maxLife: 0.6,
+              size: 1.5 + Math.random() * 1.5,
               color: p % 2 === 0 ? '#4ade80' : '#fbbf24',
             });
           }
         }
 
-        // Left lane header highlight for top 3 racers
         const rank = horse ? horse.rank : i + 1;
-        if (rank <= 3 && horse && horse.giftCount > 0) {
-          ctx.fillStyle =
-            rank === 1
-              ? 'rgba(245, 158, 11, 0.16)'
-              : rank === 2
-                ? 'rgba(203, 213, 225, 0.12)'
-                : 'rgba(217, 119, 6, 0.12)';
-          ctx.fillRect(0, laneTop, leftGutterW, laneH);
-        }
-
-        // Lane number
+        // Dynamic lane number
         ctx.fillStyle = rank === 1 && horse?.progress > 1 ? '#fbbf24' : '#64748b';
         ctx.font = `700 ${isCompact ? 9 : 10}px "JetBrains Mono", monospace`;
+        ctx.textBaseline = 'middle';
         ctx.textAlign = 'right';
         ctx.fillText(`${country.lane}`, isCompact ? 11 : 16, laneMidY);
 
-        // Vector flag
-        const flagW = isCompact ? 17 : 22;
-        const flagH = Math.min(laneH - 8, isCompact ? 12 : 15);
-        drawCountryFlag(
-          ctx,
-          country,
-          isCompact ? 14 : 21,
-          laneMidY - flagH / 2,
-          flagW,
-          flagH
-        );
-
-        // Country Code & Desktop Horse Name
-        ctx.textAlign = 'left';
-        ctx.fillStyle = '#f1f5f9';
-        ctx.font = `700 ${isCompact ? 10 : 11}px "Barlow Condensed", sans-serif`;
-        ctx.fillText(country.code, isCompact ? 34 : 47, laneMidY + (isCompact ? 0.5 : 0));
-
-        if (!isCompact) {
-          ctx.fillStyle = '#94a3b8';
-          ctx.font = `500 9px "Plus Jakarta Sans", sans-serif`;
-          ctx.fillText(country.horseName.split(' ')[0], 71, laneMidY);
-        }
-
-        // Country Win Points badge right in the lane (★N)
+        // Win Points badge (★N)
         const ptsBadgeW = isCompact ? 24 : 28;
-        const ptsBadgeH = Math.min(laneH - 6, 15);
+        const ptsBadgeH = Math.min(g.laneH - 6, 15);
         const ptsBadgeX = isCompact ? 59 : 110;
         const ptsBadgeY = laneMidY - ptsBadgeH / 2;
 
@@ -314,36 +415,29 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
         ctx.fillStyle = wins > 0 ? '#fde68a' : '#64748b';
         ctx.fillText(wins > 0 ? `★${wins}` : '0', ptsBadgeX + ptsBadgeW / 2, laneMidY + 0.5);
 
-        // Draw horse progress bar trail
+        // Progress trail (flat fill instead of allocating gradients per frame)
         const pct = horse ? horse.visualProgress : 0;
-        const horseX = trackStartX + (pct / 100) * horseSpanW;
+        const horseX = g.trackStartX + (pct / 100) * g.horseSpanW;
         if (pct > 0.5) {
-          const trailGrad = ctx.createLinearGradient(trackStartX, 0, horseX, 0);
-          trailGrad.addColorStop(0, 'rgba(255,255,255,0)');
-          trailGrad.addColorStop(
-            1,
-            isBoosting ? 'rgba(251, 191, 36, 0.25)' : 'rgba(255,255,255,0.07)'
-          );
-          ctx.fillStyle = trailGrad;
-          ctx.fillRect(trackStartX, laneMidY - 2, Math.max(0, horseX - trackStartX - 10), 4);
+          ctx.fillStyle = isBoosting ? 'rgba(251, 191, 36, 0.22)' : 'rgba(255, 255, 255, 0.06)';
+          ctx.fillRect(g.trackStartX, laneMidY - 2, Math.max(0, horseX - g.trackStartX - 10), 4);
         }
 
-        // Draw galloping horse
+        // Galloping horse
         drawGallopingHorse(
           ctx,
           country,
           horseX,
           laneMidY,
-          horseScale,
+          g.horseScale,
           horse ? horse.stridePhase : i * 0.5,
           isBoosting,
           phaseRef.current === 'RACING'
         );
 
-        // Floating boost username + official gift icon tag behind horse on track
+        // Floating boost username behind horse
         const giftImg = giftImagesRef.current.get(country.giftId);
         const giftImgReady = Boolean(giftImg && giftImg.complete && giftImg.naturalWidth > 0);
-
         if (horse && horse.lastSender && timeSinceBoost < 1800) {
           const tagAlpha = Math.min(1, (1800 - timeSinceBoost) / 450);
           const tagText = horse.lastSender;
@@ -353,7 +447,7 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
           const textW = ctx.measureText(tagText).width;
           const iconBox = giftImgReady ? 12 : 0;
           const totalW = textW + (iconBox ? iconBox + 4 : 0);
-          const bx = Math.max(trackStartX + 4, horseX - totalW - 22);
+          const bx = Math.max(g.trackStartX + 4, horseX - totalW - 22);
           const by = laneMidY - 8;
           ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
           ctx.beginPath();
@@ -371,13 +465,9 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
           ctx.restore();
         }
 
-        // Right gutter: official gift image + gift count + rank badge
-        const rightX = width - rightGutterW + 6;
+        // Gift count & rank badge
+        const rightX = width - g.rightGutterW + 6;
         const iconSize = isCompact ? 14 : 18;
-        if (giftImgReady && giftImg) {
-          ctx.drawImage(giftImg, rightX, laneMidY - iconSize / 2, iconSize, iconSize);
-        }
-
         ctx.textAlign = 'left';
         ctx.font = `700 ${isCompact ? 10 : 11}px "JetBrains Mono", monospace`;
         ctx.fillStyle = horse && horse.giftCount > 0 ? '#fde68a' : '#64748b';
@@ -397,29 +487,30 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
         }
       }
 
-      // 4. Update & draw turf particles
-      const nextParticles: TurfParticle[] = [];
-      for (const p of particlesRef.current) {
-        p.life -= dt;
-        if (p.life <= 0) continue;
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.vy += 40 * dt;
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
-        ctx.fillStyle = p.color;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-        nextParticles.push(p);
+      // Turf particles
+      if (particlesRef.current.length > 0) {
+        const nextParticles: TurfParticle[] = [];
+        for (const p of particlesRef.current) {
+          p.life -= dt;
+          if (p.life <= 0) continue;
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.vy += 40 * dt;
+          ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+          nextParticles.push(p);
+        }
+        ctx.globalAlpha = 1;
+        particlesRef.current = nextParticles;
       }
-      particlesRef.current = nextParticles;
 
-      // 5. Countdown overlay inside track
+      // Countdown overlay inside track
       if (phaseRef.current === 'COUNTDOWN' && countdownRef.current !== null) {
         ctx.fillStyle = 'rgba(8, 18, 13, 0.55)';
-        ctx.fillRect(leftGutterW, topHeaderH, width - leftGutterW - rightGutterW, trackAreaH);
+        ctx.fillRect(g.leftGutterW, g.topHeaderH, width - g.leftGutterW - g.rightGutterW, g.trackAreaH);
 
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -427,19 +518,19 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
         ctx.fillStyle = '#fbbf24';
         ctx.fillText(
           countdownRef.current > 0 ? String(countdownRef.current) : 'GATES OPEN!',
-          leftGutterW + (width - leftGutterW - rightGutterW) / 2,
-          topHeaderH + trackAreaH / 2 - 12
+          g.leftGutterW + (width - g.leftGutterW - g.rightGutterW) / 2,
+          g.topHeaderH + g.trackAreaH / 2 - 12
         );
         ctx.font = `600 13px "Plus Jakarta Sans", sans-serif`;
         ctx.fillStyle = '#e2e8f0';
         ctx.fillText(
           'Send country gifts to boost your horse!',
-          leftGutterW + (width - leftGutterW - rightGutterW) / 2,
-          topHeaderH + trackAreaH / 2 + 34
+          g.leftGutterW + (width - g.leftGutterW - g.rightGutterW) / 2,
+          g.topHeaderH + g.trackAreaH / 2 + 34
         );
       }
 
-      // 6. Clean In-Track Winner Celebration Banner in LIVE Share mode
+      // Winner Celebration Banner in LIVE Share mode
       if (
         phaseRef.current === 'FINISHED' &&
         screenShareRef.current &&
@@ -448,9 +539,9 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
         const winCountry = COUNTRIES.find((c) => c.id === winnerCountryIdRef.current);
         if (winCountry) {
           const totalPts = winsMap[winCountry.id] || 1;
-          const centerX = leftGutterW + (width - leftGutterW - rightGutterW) / 2;
-          const centerY = topHeaderH + trackAreaH / 2;
-          const boxW = Math.min(width - leftGutterW - rightGutterW - 16, isCompact ? 225 : 320);
+          const centerX = g.leftGutterW + (width - g.leftGutterW - g.rightGutterW) / 2;
+          const centerY = g.topHeaderH + g.trackAreaH / 2;
+          const boxW = Math.min(width - g.leftGutterW - g.rightGutterW - 16, isCompact ? 225 : 320);
           const boxH = 88;
 
           ctx.fillStyle = 'rgba(8, 18, 13, 0.9)';
@@ -465,7 +556,11 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
           ctx.textBaseline = 'middle';
           ctx.font = `800 ${isCompact ? 20 : 26}px "Barlow Condensed", sans-serif`;
           ctx.fillStyle = '#fbbf24';
-          ctx.fillText(`${winCountry.flagEmoji} ${winCountry.name.toUpperCase()} WINS!`, centerX, centerY - 20);
+          ctx.fillText(
+            `${winCountry.flagEmoji} ${winCountry.name.toUpperCase()} WINS!`,
+            centerX,
+            centerY - 20
+          );
 
           ctx.font = `700 ${isCompact ? 11 : 13}px "JetBrains Mono", monospace`;
           ctx.fillStyle = '#f8fafc';
@@ -484,7 +579,6 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
       }
 
       ctx.restore();
-      animationFrameId = requestAnimationFrame(render);
     };
 
     animationFrameId = requestAnimationFrame(render);

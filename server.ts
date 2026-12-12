@@ -47,6 +47,58 @@ function sanitizeRoomId(raw: unknown): string | null {
   return cleaned;
 }
 
+const ALLOWED_TIKTOK_HOSTS = new Set([
+  'tiktok.com',
+  'www.tiktok.com',
+  'm.tiktok.com',
+  'vm.tiktok.com',
+  'vt.tiktok.com',
+]);
+
+async function resolveTikTokInput(
+  rawUser: unknown,
+  rawRoomOrUrl: unknown
+): Promise<{ username: string; roomId: string | null }> {
+  let username = rawUser ? sanitizeUsername(rawUser) : activeBroadcaster;
+  const directId = sanitizeRoomId(rawRoomOrUrl);
+  if (directId) {
+    return { username, roomId: directId };
+  }
+
+  if (typeof rawRoomOrUrl === 'string' && /^https?:\/\//i.test(rawRoomOrUrl.trim())) {
+    try {
+      const parsed = new URL(rawRoomOrUrl.trim());
+      if (ALLOWED_TIKTOK_HOSTS.has(parsed.hostname.toLowerCase())) {
+        const res = await fetch(parsed.toString(), {
+          redirect: 'follow',
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+          },
+          signal: AbortSignal.timeout(5000),
+        });
+        const finalUrl = res.url || '';
+        const userMatch = finalUrl.match(/tiktok\.com\/@([a-zA-Z0-9_.]{2,32})/i);
+        if (userMatch?.[1]) {
+          username = sanitizeUsername(userMatch[1]);
+        }
+        const queryRoomMatch = finalUrl.match(/[?&](?:room_id|roomId)=(\d{10,24})/i);
+        if (queryRoomMatch?.[1]) {
+          return { username, roomId: queryRoomMatch[1] };
+        }
+        const html = await res.text();
+        const htmlRoomMatch = html.match(/"roomId"\s*:\s*"(\d{10,24})"|"room_id"\s*:\s*"(\d{10,24})"/);
+        const extractedId = htmlRoomMatch?.[1] || htmlRoomMatch?.[2] || null;
+        return { username, roomId: extractedId };
+      }
+    } catch {
+      // Fall back to sanitized username lookup
+    }
+  }
+
+  return { username, roomId: null };
+}
+
 function formatConnectorError(err: unknown): string {
   if (err instanceof Error) {
     const withSub = err as Error & { requestErrs?: unknown[] };
@@ -102,6 +154,16 @@ function trackSeenMessageId(msgId: string): boolean {
 
 const app = express();
 app.use(express.json({ limit: '16kb' }));
+app.use('/api', (req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') {
+    res.sendStatus(204);
+    return;
+  }
+  next();
+});
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
@@ -397,10 +459,11 @@ app.get('/api/gift-mapping', (_req, res) => {
   });
 });
 
-app.post('/api/tiktok/reconnect', (req, res) => {
-  const requestedUser = req.body?.username;
-  const requestedRoomId = sanitizeRoomId(req.body?.roomId);
-  const nextUser = requestedUser ? sanitizeUsername(requestedUser) : activeBroadcaster;
+app.post('/api/tiktok/reconnect', async (req, res) => {
+  const { username: nextUser, roomId: requestedRoomId } = await resolveTikTokInput(
+    req.body?.username,
+    req.body?.roomId
+  );
   void connectToTikTok(nextUser, false, requestedRoomId);
   res.json({
     ok: true,

@@ -71,6 +71,8 @@ function createInitialHorses(): HorseState[] {
   }));
 }
 
+const WS_STORAGE_KEY = 'grand_derby_ws_url_v1';
+
 function getDefaultWsUrl(): string {
   const configured = import.meta.env.VITE_WS_URL;
   if (configured && typeof configured === 'string' && configured.trim().length > 0) {
@@ -81,6 +83,50 @@ function getDefaultWsUrl(): string {
     return `${protocol}//${window.location.host}/ws`;
   }
   return 'ws://localhost:3000/ws';
+}
+
+function normalizeWsUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return getDefaultWsUrl();
+  const withProto = /^wss?:\/\//i.test(trimmed) || /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : `wss://${trimmed}`;
+  try {
+    const parsed = new URL(withProto);
+    if (parsed.hostname.toLowerCase().includes('tiktok.com')) {
+      return null;
+    }
+    if (parsed.protocol === 'https:') parsed.protocol = 'wss:';
+    else if (parsed.protocol === 'http:') parsed.protocol = 'ws:';
+    if (!parsed.pathname || parsed.pathname === '/') {
+      parsed.pathname = '/ws';
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function loadSavedWsUrl(): string {
+  const fallback = getDefaultWsUrl();
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const saved = window.localStorage.getItem(WS_STORAGE_KEY);
+    if (!saved) return fallback;
+    return normalizeWsUrl(saved) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function getApiUrlFromWs(wsEndpoint: string, apiPath: string): string {
+  try {
+    const parsed = new URL(wsEndpoint);
+    const httpProto = parsed.protocol === 'wss:' ? 'https:' : 'http:';
+    return `${httpProto}//${parsed.host}${apiPath}`;
+  } catch {
+    return apiPath;
+  }
 }
 
 export default function App() {
@@ -109,7 +155,7 @@ export default function App() {
 
   // Real TikTok LIVE backend WebSocket state
   const [bridgeOpen, setBridgeOpen] = useState<boolean>(false);
-  const [wsUrl, setWsUrl] = useState<string>(() => getDefaultWsUrl());
+  const [wsUrl, setWsUrl] = useState<string>(() => loadSavedWsUrl());
   const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [broadcaster, setBroadcaster] = useState<string>(DEFAULT_BROADCASTER);
   const [tiktokStatus, setTiktokStatus] = useState<TikTokConnectionStatus>('Reconnecting');
@@ -304,7 +350,8 @@ export default function App() {
   const reconnectBroadcaster = useCallback(async (username: string, roomId?: string) => {
     setTiktokStatus('Reconnecting');
     try {
-      const res = await fetch('/api/tiktok/reconnect', {
+      const apiUrl = getApiUrlFromWs(wsUrl, '/api/tiktok/reconnect');
+      const res = await fetch(apiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, roomId }),
@@ -314,11 +361,13 @@ export default function App() {
         if (data.broadcaster) {
           setBroadcaster(data.broadcaster.replace(/^@/, ''));
         }
+      } else {
+        setStatusReason('Backend API unavailable here — deploy Node.js backend (Render) and set its WSS URL');
       }
     } catch {
-      setStatusReason('Failed to reach backend reconnect endpoint');
+      setStatusReason('Failed to reach Node.js backend — static hosting (Netlify) has no /ws backend');
     }
-  }, []);
+  }, [wsUrl]);
 
   // Start a new race with 3-2-1 gate countdown & keep Arabic music playing
   const startNewRace = useCallback((incrementNumber = false) => {
@@ -1033,7 +1082,21 @@ export default function App() {
           void reconnectBroadcaster(user, roomId);
         }}
         onUpdateWsUrl={(nextUrl) => {
-          if (nextUrl) setWsUrl(nextUrl);
+          const normalized = normalizeWsUrl(nextUrl);
+          if (!normalized) {
+            setStatusReason('Do not paste a TikTok link in Backend WebSocket URL — paste wss://your-backend.onrender.com/ws instead.');
+            return;
+          }
+          setWsUrl(normalized);
+          try {
+            if (normalized === getDefaultWsUrl()) {
+              window.localStorage.removeItem(WS_STORAGE_KEY);
+            } else {
+              window.localStorage.setItem(WS_STORAGE_KEY, normalized);
+            }
+          } catch {
+            // Ignore storage errors
+          }
         }}
         onClose={() => setBridgeOpen(false)}
       />
