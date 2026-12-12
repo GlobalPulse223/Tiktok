@@ -513,7 +513,7 @@ export const RacetrackCanvas: React.FC<RacetrackCanvasProps> = ({
   return (
     <div
       className={`relative w-full h-full rounded-xl overflow-hidden border border-emerald-900/70 bg-[#0d2318] shadow-xl ${
-        screenShareMode ? 'min-h-[calc(100dvh-16px)]' : 'min-h-[460px] lg:min-h-[580px]'
+        screenShareMode ? 'min-h-[420px]' : 'min-h-[460px] lg:min-h-[580px]'
       }`}
     >
       <canvas

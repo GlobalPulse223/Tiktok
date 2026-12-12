@@ -579,40 +579,42 @@ export default function App() {
 
   if (screenShareMode) {
     return (
-      <div className="relative min-h-[100dvh] w-full bg-[#08120d] text-slate-100 p-1.5 sm:p-3 flex flex-col">
-        <div className="flex-1 w-full max-w-[1100px] mx-auto relative">
-          <RacetrackCanvas
-            horsesRef={horsesRef}
-            phase={phase}
-            raceLength={raceLength}
-            countdownValue={countdownValue}
-            countryWins={countryWins}
-            winnerCountryId={winnerCountryId}
-            autoNextCountdown={autoNextCountdown}
-            screenShareMode
-          />
+      <div className="h-[100dvh] w-full bg-[#08120d] text-slate-100 pt-safe pb-safe flex flex-col overflow-hidden">
+        <div className="flex-1 min-h-0 w-full max-w-[1100px] mx-auto px-1.5 pt-1.5 pb-2 sm:p-3 flex flex-col gap-1.5">
+          <div className="flex-1 min-h-0 relative">
+            <RacetrackCanvas
+              horsesRef={horsesRef}
+              phase={phase}
+              raceLength={raceLength}
+              countdownValue={countdownValue}
+              countryWins={countryWins}
+              winnerCountryId={winnerCountryId}
+              autoNextCountdown={autoNextCountdown}
+              screenShareMode
+            />
 
-          {/* Centered Start trigger only before first race begins */}
-          {phase === 'PRE_RACE' && (
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <button
-                type="button"
-                onClick={() => startNewRace(false)}
-                className="pointer-events-auto min-h-[48px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm shadow-2xl flex items-center gap-2 cursor-pointer"
-              >
-                <Play className="w-4 h-4 fill-current" />
-                <span>Start Endless LIVE Race</span>
-              </button>
-            </div>
-          )}
+            {/* Centered Start trigger only before first race begins */}
+            {phase === 'PRE_RACE' && (
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                <button
+                  type="button"
+                  onClick={() => startNewRace(false)}
+                  className="pointer-events-auto min-h-[48px] px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm shadow-2xl flex items-center gap-2 cursor-pointer"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>Start Endless LIVE Race</span>
+                </button>
+              </div>
+            )}
+          </div>
 
-          {/* Discreet corner micro-controls so TikTok LIVE shows only the pure track */}
-          <div className="absolute bottom-4 right-2 z-20 flex items-center gap-1.5 opacity-70 hover:opacity-100 transition-opacity">
+          {/* Left-aligned discreet controls cleanly below lane 10 without covering BRA or GOAT */}
+          <div className="flex items-center justify-start gap-1.5 shrink-0 opacity-80 hover:opacity-100 transition-opacity">
             <button
               type="button"
               onClick={toggleMute}
               aria-label={muted ? 'Unmute Arabic music and SFX' : 'Mute audio'}
-              className="min-h-[34px] min-w-[34px] rounded-lg border border-emerald-800/80 bg-[#08120d]/85 flex items-center justify-center text-slate-200 cursor-pointer"
+              className="min-h-[34px] min-w-[34px] rounded-lg border border-emerald-800/80 bg-[#0d2117] flex items-center justify-center text-slate-200 cursor-pointer"
             >
               {muted ? (
                 <VolumeX className="w-4 h-4 text-slate-400" />
@@ -624,7 +626,7 @@ export default function App() {
               type="button"
               onClick={() => setScreenShareMode(false)}
               aria-label="Exit LIVE Share mode"
-              className="min-h-[34px] min-w-[34px] rounded-lg border border-emerald-800/80 bg-[#08120d]/85 flex items-center justify-center text-slate-200 cursor-pointer"
+              className="min-h-[34px] min-w-[34px] rounded-lg border border-emerald-800/80 bg-[#0d2117] flex items-center justify-center text-slate-200 cursor-pointer"
             >
               <EyeOff className="w-4 h-4 text-amber-300" />
             </button>

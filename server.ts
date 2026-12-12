@@ -104,7 +104,17 @@ const app = express();
 app.use(express.json({ limit: '16kb' }));
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (request, socket, head) => {
+  const rawUrl = request.url || '/';
+  const pathname = rawUrl.split('?')[0];
+  if (pathname === '/ws') {
+    wss.handleUpgrade(request, socket, head, (wsClient) => {
+      wss.emit('connection', wsClient, request);
+    });
+  }
+});
 
 function broadcastMessage(payload: WsServerMessage): void {
   const serialized = JSON.stringify(payload);
@@ -403,10 +413,12 @@ app.post('/api/tiktok/reconnect', (req, res) => {
 async function bootstrap(): Promise<void> {
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        hmr: hmrDisabled ? false : { server },
+        ...(hmrDisabled ? { ws: false as const } : {}),
       },
       appType: 'spa',
     });
